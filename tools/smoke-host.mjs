@@ -125,6 +125,9 @@ const fakeAgentPresets = {
     }));
     return [
       { id: 'standard', name: 'Standard', isDefault: true },
+      // DSH 0.3.0 added a fifth shipped preset. It publishes no name, exactly
+      // like the other four, so only the id list decides whether it is shipped.
+      { id: 'chat', name: undefined },
       { id: 'ptc', name: 'PTC' },
       { id: 'minimal', name: 'Minimal' },
       { id: 'cordis', name: 'Cordis' },
@@ -278,11 +281,42 @@ check(
   check('shipped presets carry both languages', shippedRows.every((r) => r.names && r.names.en && r.descriptions && r.descriptions.en));
 }
 
+// DSH 0.3.0 added `chat`. It publishes no name either, so the id list is the
+// only thing that separates a shipped preset from one an installed package
+// declares — and getting it wrong files the harness's own preset under "provided
+// by installed plugins", which is what the page showed.
+{
+  const chat = result.body.builtin.find((r) => r.id === 'chat');
+  check('the new shipped chat preset is classified as shipped', chat?.kind === 'shipped', JSON.stringify(chat));
+  check('the chat preset gets its own display copy', chat?.name === '聊天模式', JSON.stringify(chat?.name));
+  check(
+    'the chat preset carries an English name too',
+    chat?.names?.en === 'Chat mode',
+    JSON.stringify(chat?.names),
+  );
+  check(
+    'the chat preset is not left in the bundled group',
+    !result.body.builtin.some((r) => r.id === 'chat' && r.kind === 'bundled'),
+  );
+}
+
 check(
   'bundled presets stay read-only',
   result.body.builtin.some((row) => row.id === 'base' && row.kind === 'bundled'),
 );
 check('shipped presets stay read-only', result.body.builtin.some((row) => row.id === 'standard'));
+
+// `chat` ships with `complete: true` on its persona row, so its persona is the
+// whole system prompt. A preset copied from it would inherit that flag and lose
+// every tool instruction — a silent failure the user would only notice later.
+result = await call('create', { id: 'from-chat', name: 'From chat', basePreset: 'chat', persona: 'hi' });
+check('the chat preset is refused as a base', result.body.ok === false, JSON.stringify(result.body));
+check(
+  'the refusal says why chat cannot be a base',
+  typeof result.body.error === 'string' && /entire system prompt/.test(result.body.error),
+  JSON.stringify(result.body.error),
+);
+check('the refused create registered nothing', !registered.has('from-chat'));
 
 
 result = await call('create', { id: 'my-persona', name: 'My persona', basePreset: 'base', persona: 'hello there' });

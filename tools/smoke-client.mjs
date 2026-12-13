@@ -673,6 +673,62 @@ stateResponse = {
   }
 }
 
+// --- the chat preset is listed as shipped but never offered as a base ------
+// DSH 0.3.0 ships a fifth preset, `chat`. Its persona row sets `complete: true`,
+// so its persona replaces the entire system prompt; a copy would inherit that
+// and lose every tool instruction. It must still be listed — it is the harness's
+// own — but the base selector must not offer it.
+stateSlots = [];
+stateResponse = {
+  ok: true,
+  ready: true,
+  managed: [],
+  builtin: [
+    { id: 'standard', name: '标准模式', isDefault: true, broken: null, kind: 'shipped', order: 1 },
+    { id: 'chat', name: '聊天模式', description: '接近 DeepSeek 网页端', broken: null, kind: 'shipped', order: 2 },
+    { id: 'ptc', name: 'PTC 模式', broken: null, kind: 'shipped', order: 3 },
+  ],
+  warnings: [],
+  libraryPath: '/tmp/x.json',
+};
+
+{
+  const tree = await settle();
+  check('the chat preset is listed', text(tree).includes('聊天模式'), text(tree).slice(0, 200));
+  check(
+    'the chat preset is not filed under plugin-provided presets',
+    !text(tree).includes('插件包自带') || !/插件包自带[\s\S]{0,200}聊天模式/.test(text(tree)),
+    text(tree).slice(0, 400),
+  );
+
+  findAll(tree, (n) => n.type === 'button' && text(n) === '新建预设')[0].props.onClick();
+  const editor = renderPage({ flushEffects: false });
+  const selects = findAll(editor, (n) => n.type === 'select');
+  check('the new-preset editor has a base selector', selects.length === 1, String(selects.length));
+  if (selects.length === 1) {
+    const values = findAll(selects[0], (n) => n.type === 'option').map((o) => o.props.value);
+    check('the base selector still offers standard', values.includes('standard'), JSON.stringify(values));
+    check('the base selector offers ptc', values.includes('ptc'), JSON.stringify(values));
+    check('the base selector does not offer chat', !values.includes('chat'), JSON.stringify(values));
+  }
+
+  // A fresh draft must not silently start from `chat` either: the fallback base
+  // has to come from the usable list, not simply the first shipped row.
+  findAll(tree, (n) => n.type === 'button' && text(n) === '复制')[0]?.props.onClick();
+  const copied = renderPage({ flushEffects: false });
+  const copySelect = findAll(copied, (n) => n.type === 'select')[0];
+  check(
+    'copying the chat preset does not inherit it as a base',
+    copySelect?.props.value !== 'chat',
+    JSON.stringify(copySelect?.props.value),
+  );
+  check(
+    'copying the chat preset falls back to a usable base',
+    copySelect?.props.value === 'standard',
+    JSON.stringify(copySelect?.props.value),
+  );
+}
+
 // --- the footer says where the data lives AND that uninstalling keeps it ----
 stateSlots = [];
 stateResponse = {
