@@ -17,6 +17,7 @@ import {
   replacePersonaInFile,
   readPersonaFromFile,
   updateRowFieldsInFile,
+  updatePresetRowInFile,
   readRowFieldsFromText,
 } from '../lib/profile-patch.js';
 
@@ -454,7 +455,71 @@ function readBack(file, index = 0) {
   if (existsSync(handmade)) unlinkSync(handmade);
 }
 
-for (const name of ['literal.yml', 'folded.yml', 'inline.yml', 'quoted.yml', 'surgical.yml', 'norow.yml', 'nopersona.yml', 'idempotent.yml', 'fields.yml', 'quoting.yml', 'missingfield.yml', 'backup.yml', 'bounded.yml', 'comments.yml', 'hashvalue.yml']) {
+/* ------------------------------------- body + fields are one atomic write */
+
+{
+  // Saving a profile row used to be two writes: persona first, metadata second.
+  // A failure on the second left the file with a new body and old metadata. One
+  // call must now do both, and one backup must cover both.
+  const file = makeFile('combined.yml', [
+    '- insert:',
+    '    - id: preset-k',
+    "      name: '@deepseek-ai/dsh-agent-preset'",
+    '      config:',
+    '        id: k',
+    '        name: 旧名字',
+    '        description: 旧说明 # 保留我',
+    '        order: 3',
+    '        plugins:',
+    '          - id: persona',
+    "            name: '@deepseek-ai/dsh-persona'",
+    '            config:',
+    '              prefix: |-',
+    '                旧正文',
+    '',
+  ]);
+  const before = readFileSync(file, 'utf8');
+  const r = await updatePresetRowInFile(file, 'k', '新正文\n第二行', { name: '新名字', order: 8 });
+  check('the combined save reports one write', r.status === 'written', JSON.stringify(r));
+  check('it reports both parts as changed', r.changed?.includes('persona') && r.changed?.includes('name'), JSON.stringify(r.changed));
+  const after = readFileSync(file, 'utf8');
+  check('the new body landed', /新正文/.test(after) && !/旧正文/.test(after), after);
+  check('the new name landed', /name: 新名字/.test(after), after);
+  check('the new order landed', /order: 8/.test(after), after);
+  check('the untouched field kept its comment', /description: 旧说明 # 保留我/.test(after), after);
+  check('exactly one backup covers the whole save', existsSync(r.backup), r.backup);
+  check(
+    'that backup holds the original body and name together',
+    readFileSync(r.backup, 'utf8') === before,
+  );
+  // A second identical save must be a no-op, not a rewrite.
+  const again = await updatePresetRowInFile(file, 'k', '新正文\n第二行', { name: '新名字', order: 8 });
+  check('re-saving the same values changes nothing', again.status === 'unchanged', JSON.stringify(again));
+
+  // The refusal still wins: a folded block must abort before any field is
+  // touched, or the metadata would land while the body stayed as it was.
+  const folded = makeFile('combined-folded.yml', [
+    '- insert:',
+    '    - id: preset-f2',
+    "      name: '@deepseek-ai/dsh-agent-preset'",
+    '      config:',
+    '        id: f2',
+    '        name: 原名',
+    '        plugins:',
+    '          - id: persona',
+    "            name: '@deepseek-ai/dsh-persona'",
+    '            config:',
+    '              prefix: >',
+    '                折行正文',
+    '',
+  ]);
+  const foldedBefore = readFileSync(folded, 'utf8');
+  const refused = await updatePresetRowInFile(folded, 'f2', '新正文', { name: '不该写进去' });
+  check('a folded persona refuses the combined save', refused.status === 'unsupported-scalar', JSON.stringify(refused));
+  check('the refused save left the file untouched', readFileSync(folded, 'utf8') === foldedBefore);
+}
+
+for (const name of ['literal.yml', 'folded.yml', 'inline.yml', 'quoted.yml', 'surgical.yml', 'norow.yml', 'nopersona.yml', 'idempotent.yml', 'fields.yml', 'quoting.yml', 'missingfield.yml', 'backup.yml', 'bounded.yml', 'comments.yml', 'hashvalue.yml', 'combined.yml', 'combined-folded.yml']) {
   const file = join(dir, name);
   if (existsSync(file)) unlinkSync(file);
 }

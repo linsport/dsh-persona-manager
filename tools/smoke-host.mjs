@@ -751,6 +751,38 @@ check('refused request changed nothing', registered.has('my-persona'));
 }
 
 
+/* ----------------------------------- two creates of one id cannot both land */
+
+{
+  // The uniqueness check runs before the write is queued, so two requests can
+  // both pass it. Only the queue sees the latest file, so the second must be
+  // refused there — otherwise the library gains a duplicate id.
+  const before = JSON.parse(await readFile(join(home, 'persona-manager', 'presets.json'), 'utf8'));
+  const id = 'racing-preset';
+  const [first, second] = await Promise.all([
+    call('create', { id, name: 'First', basePreset: 'standard', persona: 'a' }),
+    call('create', { id, name: 'Second', basePreset: 'standard', persona: 'b' }),
+  ]);
+  const outcomes = [first, second];
+  const okCount = outcomes.filter((row) => row.body.ok === true).length;
+  check('only one of two racing creates succeeds', okCount === 1, JSON.stringify(outcomes.map((r) => r.body.ok)));
+  const loser = outcomes.find((row) => row.body.ok !== true);
+  check(
+    'the losing create says the id already exists',
+    typeof loser?.body.error === 'string' && /already exists/.test(loser.body.error),
+    JSON.stringify(loser?.body.error),
+  );
+
+  const after = JSON.parse(await readFile(join(home, 'persona-manager', 'presets.json'), 'utf8'));
+  const copies = after.presets.filter((row) => row.id === id).length;
+  check('the library file holds the id exactly once', copies === 1, String(copies));
+  check(
+    'the racing create did not disturb the rest of the library',
+    after.presets.length === before.presets.length + 1,
+    `${before.presets.length} -> ${after.presets.length}`,
+  );
+}
+
 /* ------------------------------------------------------ package manifest */
 
 {
