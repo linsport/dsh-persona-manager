@@ -153,8 +153,12 @@ const fakeAgentPresets = {
         name: row.config.name,
       };
     }
-    if (id !== 'base') throw new Error(`unknown preset "${id}"`);
-    return { agentPreset: id, content: BASE_DOCUMENT, name: 'Base' };
+    // `standard` is the shipped preset every create/import test uses as a base
+    // now that the Host enforces the whitelist. `base` stays readable so the
+    // "bundled presets are read-only" cases can still read it, but it is not an
+    // allowed base any more — one test asserts exactly that.
+    if (id !== 'base' && id !== 'standard') throw new Error(`unknown preset "${id}"`);
+    return { agentPreset: id, content: BASE_DOCUMENT, name: id === 'base' ? 'Base' : 'Standard' };
   },
 };
 
@@ -319,7 +323,7 @@ check(
 check('the refused create registered nothing', !registered.has('from-chat'));
 
 
-result = await call('create', { id: 'my-persona', name: 'My persona', basePreset: 'base', persona: 'hello there' });
+result = await call('create', { id: 'my-persona', name: 'My persona', basePreset: 'standard', persona: 'hello there' });
 check('create succeeds', result.body.ok === true, JSON.stringify(result.body.error));
 check('created preset is registered', registered.has('my-persona'));
 const created = registered.get('my-persona');
@@ -353,10 +357,10 @@ check(
   JSON.stringify(result.body.warnings),
 );
 
-result = await call('create', { id: 'my-persona', name: 'dup', basePreset: 'base', persona: 'x' });
+result = await call('create', { id: 'my-persona', name: 'dup', basePreset: 'standard', persona: 'x' });
 check('duplicate id rejected', result.body.ok === false, JSON.stringify(result.body));
 
-result = await call('create', { id: 'Bad Id', name: 'x', basePreset: 'base', persona: 'x' });
+result = await call('create', { id: 'Bad Id', name: 'x', basePreset: 'standard', persona: 'x' });
 check('invalid id rejected', result.body.ok === false);
 
 result = await call('update', { id: 'my-persona', name: 'Renamed', persona: 'second text' });
@@ -412,9 +416,9 @@ check('a read-only preset is refused', result.body.ok === false, JSON.stringify(
 {
   const mixed = await call('import', {
     presets: [
-      { id: 'standard', name: 'Standard', basePreset: 'base', persona: 'nope' },
-      { id: 'whale', name: '鲸鱼娘模式', basePreset: 'base', persona: 'nope' },
-      { id: 'from-backup', name: 'From backup', basePreset: 'base', persona: 'kept' },
+      { id: 'standard', name: 'Standard', basePreset: 'standard', persona: 'nope' },
+      { id: 'whale', name: '鲸鱼娘模式', basePreset: 'standard', persona: 'nope' },
+      { id: 'from-backup', name: 'From backup', basePreset: 'standard', persona: 'kept' },
     ],
   });
   check('an import with unportable rows still succeeds', mixed.body.ok === true, JSON.stringify(mixed.body.error));
@@ -434,7 +438,7 @@ check('a read-only preset is refused', result.body.ok === false, JSON.stringify(
 }
 
 result = await call('import', {
-  presets: [{ id: 'imported', name: 'Imported', basePreset: 'base', persona: 'from file' }],
+  presets: [{ id: 'imported', name: 'Imported', basePreset: 'standard', persona: 'from file' }],
 });
 check('import succeeds', result.body.ok === true, JSON.stringify(result.body.error));
 check('imported preset registered', registered.has('imported'));
@@ -596,6 +600,156 @@ const refused = await new Promise((resolve) => {
 });
 check('request without the csrf header refused', refused.status === 403);
 check('refused request changed nothing', registered.has('my-persona'));
+
+/* ------------------------------------------- a damaged library is not empty */
+
+// The library file existing but being unreadable used to be answered with an
+// empty library. The next save then re-read the file, got "empty" again, and
+// wrote only the new entry over whatever the damaged file still held — turning
+// "damaged" into "gone". It must refuse instead.
+{
+  const libDir = join(home, 'persona-manager');
+  const libFile = join(libDir, 'presets.json');
+  await mkdir(libDir, { recursive: true });
+  const goodLibrary = await readFile(libFile, 'utf8').catch(() => null);
+  await writeFile(libFile, '{ this is not json', 'utf8');
+
+  result = await call('reload', {});
+  const damaged = result.body;
+  check('a damaged library is reported, not hidden', damaged.corrupt !== null, JSON.stringify(damaged.corrupt));
+  check(
+    'the damaged state names the file',
+    typeof damaged.corrupt?.path === 'string' && damaged.corrupt.path.endsWith('presets.json'),
+    JSON.stringify(damaged.corrupt),
+  );
+  check(
+    'the damaged state keeps a rescue copy',
+    typeof damaged.corrupt?.rescue === 'string' && existsSync(damaged.corrupt.rescue),
+    JSON.stringify(damaged.corrupt?.rescue),
+  );
+  check(
+    'the page is told the library is damaged',
+    (damaged.warnings ?? []).some((line) => /could not be read/.test(line)),
+    JSON.stringify(damaged.warnings),
+  );
+
+  // Every write path must refuse while it is damaged.
+  result = await call('create', { id: 'would-overwrite', name: 'x', basePreset: 'standard', persona: 'x' });
+  check('creating over a damaged library is refused', result.body.ok === false, JSON.stringify(result.body));
+  check(
+    'the refusal explains the library is unreadable',
+    typeof result.body.error === 'string' && /could not be read/.test(result.body.error),
+    JSON.stringify(result.body.error),
+  );
+  check('the damaged file was not overwritten', readFileSync(libFile, 'utf8') === '{ this is not json');
+
+  result = await call('delete', { id: 'whale' });
+  check('deleting over a damaged library is refused', result.body.ok === false, JSON.stringify(result.body));
+  result = await call('import', { presets: [] });
+  check('importing over a damaged library is refused', result.body.ok === false, JSON.stringify(result.body));
+
+  // Repair it and the plugin must come back to normal on its own.
+  await writeFile(libFile, goodLibrary ?? JSON.stringify({ version: 1, presets: [] }), 'utf8');
+  result = await call('reload', {});
+  check('a repaired library clears the damaged state', result.body.corrupt === null, JSON.stringify(result.body.corrupt));
+}
+
+/* ------------------------------------- an unreadable record is reported, not dropped */
+
+{
+  const libFile = join(home, 'persona-manager', 'presets.json');
+  const current = JSON.parse(await readFile(libFile, 'utf8'));
+  const poisoned = {
+    version: 1,
+    presets: [
+      ...current.presets,
+      { id: 'Not A Valid Id', name: 'broken' },
+      { id: current.presets[0]?.id ?? 'dup', name: 'duplicate' },
+    ],
+  };
+  await writeFile(libFile, JSON.stringify(poisoned, null, 2), 'utf8');
+  result = await call('reload', {});
+  const warnings = result.body.warnings ?? [];
+  check(
+    'a malformed record is reported instead of vanishing',
+    warnings.some((line) => /unusable id/.test(line)),
+    JSON.stringify(warnings),
+  );
+  check(
+    'a duplicate id is reported instead of silently collapsing',
+    warnings.some((line) => /more than once/.test(line)),
+    JSON.stringify(warnings),
+  );
+  check(
+    'the malformed records stay in the file',
+    readFileSync(libFile, 'utf8').includes('Not A Valid Id'),
+  );
+}
+
+/* ------------------------------------ a cleared persona on a profile row sticks */
+
+{
+  // The page always sends `persona`; clearing the box sends ''. That must mean
+  // "empty", not "unchanged", or the body comes straight back on the next save.
+  result = await call('update', { id: 'whale', persona: '' });
+  check('clearing a profile persona is accepted', result.body.ok === true, JSON.stringify(result.body.error));
+  const afterClear = await readFile(profileFile, 'utf8');
+  const whaleRow = afterClear.slice(afterClear.indexOf('preset-whale'));
+  check(
+    'the cleared body is really empty in the file',
+    !/original whale persona/.test(whaleRow),
+    whaleRow.slice(0, 400),
+  );
+  check(
+    'the file still holds the rest of the row',
+    /id: whale/.test(afterClear) && /tool-fs/.test(afterClear),
+    afterClear.slice(0, 200),
+  );
+}
+
+/* ------------------------------------ writing needs a known active profile */
+
+{
+  // Two profiles both declaring the same preset is the dangerous shape: with no
+  // DSH_PROFILE_DIR the plugin cannot tell which file belongs to the running
+  // Harness, and "the first match" could be the other one.
+  const saved = process.env.DSH_PROFILE_DIR;
+  delete process.env.DSH_PROFILE_DIR;
+  result = await call('update', { id: 'whale', name: '改名试试' });
+  check('a write with no known profile is refused', result.body.ok === false, JSON.stringify(result.body));
+  check(
+    'the refusal explains it cannot tell which profile it is',
+    typeof result.body.error === 'string' && /did not report which profile/.test(result.body.error),
+    JSON.stringify(result.body.error),
+  );
+  process.env.DSH_PROFILE_DIR = saved;
+}
+
+/* --------------------------------- the base whitelist is enforced server-side */
+
+{
+  // A hand-made JSON names its own base. The page's selector is not the rule.
+  result = await call('create', { id: 'from-bundled', name: 'x', basePreset: 'base', persona: 'x' });
+  check('a non-shipped base is refused on create', result.body.ok === false, JSON.stringify(result.body));
+  check(
+    'the refusal says the base is not general-purpose',
+    typeof result.body.error === 'string' && /not a general-purpose one/.test(result.body.error),
+    JSON.stringify(result.body.error),
+  );
+
+  result = await call('import', {
+    presets: [{ id: 'sneaky', name: 'Sneaky', basePreset: 'base', persona: 'x' }],
+  });
+  check('a non-shipped base is refused on import too', result.body.ok === false, JSON.stringify(result.body));
+  check('the refused import registered nothing', !registered.has('sneaky'));
+
+  result = await call('state');
+  const allowed = result.body.allowedBases ?? [];
+  check('the page is told which bases are allowed', allowed.includes('standard'), JSON.stringify(allowed));
+  check('the allowed base list excludes chat', !allowed.includes('chat'), JSON.stringify(allowed));
+  check('the allowed base list excludes bundled presets', !allowed.includes('base'), JSON.stringify(allowed));
+}
+
 
 /* ------------------------------------------------------ package manifest */
 

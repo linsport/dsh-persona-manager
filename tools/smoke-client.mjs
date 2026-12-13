@@ -677,7 +677,8 @@ stateResponse = {
 // DSH 0.3.0 ships a fifth preset, `chat`. Its persona row sets `complete: true`,
 // so its persona replaces the entire system prompt; a copy would inherit that
 // and lose every tool instruction. It must still be listed — it is the harness's
-// own — but the base selector must not offer it.
+// own — but the base selector must not offer it. The list comes from the Host,
+// so this fixture carries the same `allowedBases` a real Host would send.
 stateSlots = [];
 stateResponse = {
   ok: true,
@@ -688,6 +689,7 @@ stateResponse = {
     { id: 'chat', name: '聊天模式', description: '接近 DeepSeek 网页端', broken: null, kind: 'shipped', order: 2 },
     { id: 'ptc', name: 'PTC 模式', broken: null, kind: 'shipped', order: 3 },
   ],
+  allowedBases: ['standard', 'ptc'],
   warnings: [],
   libraryPath: '/tmp/x.json',
 };

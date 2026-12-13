@@ -291,6 +291,48 @@ function readBack(file, index = 0) {
 }
 
 {
+  // A trailing comment belongs to the user, not to the value. Rewriting the
+  // field must not delete the note they left beside it.
+  const file = makeFile('comments.yml', [
+    '- insert:',
+    '    - id: preset-c',
+    "      name: '@deepseek-ai/dsh-agent-preset'",
+    '      config:',
+    '        id: c',
+    '        name: 旧名字 # 我自己的备注',
+    '        description: 旧说明',
+    '        order: 3',
+    '',
+  ]);
+  const r = await updateRowFieldsInFile(file, 'c', { name: '新名字' });
+  check('a commented field can still be written', r.status === 'written', r.status);
+  const text = readFileSync(file, 'utf8');
+  check('the new value landed', /name: 新名字/.test(text), text);
+  check('the trailing comment survived', /# 我自己的备注/.test(text), text);
+  check(
+    'the comment stays on the same line as its field',
+    /^\s*name: 新名字 # 我自己的备注\s*$/m.test(text),
+    text,
+  );
+
+  // A `#` that is part of the value is not a comment: quoting the value must
+  // keep it inside the quotes rather than treating it as an annotation.
+  const hashFile = makeFile('hashvalue.yml', [
+    '- insert:',
+    '    - id: preset-h',
+    "      name: '@deepseek-ai/dsh-agent-preset'",
+    '      config:',
+    '        id: h',
+    '        name: "a#b"',
+    '        order: 1',
+    '',
+  ]);
+  await updateRowFieldsInFile(hashFile, 'h', { name: 'a#b2' });
+  const hashText = readFileSync(hashFile, 'utf8');
+  check('a quoted # stays part of the value', /name: "a#b2"/.test(hashText), hashText);
+}
+
+{
   // A value needs quoting when reading it back bare would change its meaning.
   const file = makeFile('quoting.yml', [
     '- insert:',
@@ -412,7 +454,7 @@ function readBack(file, index = 0) {
   if (existsSync(handmade)) unlinkSync(handmade);
 }
 
-for (const name of ['literal.yml', 'folded.yml', 'inline.yml', 'quoted.yml', 'surgical.yml', 'norow.yml', 'nopersona.yml', 'idempotent.yml', 'fields.yml', 'quoting.yml', 'missingfield.yml', 'backup.yml', 'bounded.yml']) {
+for (const name of ['literal.yml', 'folded.yml', 'inline.yml', 'quoted.yml', 'surgical.yml', 'norow.yml', 'nopersona.yml', 'idempotent.yml', 'fields.yml', 'quoting.yml', 'missingfield.yml', 'backup.yml', 'bounded.yml', 'comments.yml', 'hashvalue.yml']) {
   const file = join(dir, name);
   if (existsSync(file)) unlinkSync(file);
 }
